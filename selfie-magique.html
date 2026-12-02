@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Selfie magique</title>
+<style>
+:root{--bg:#f7ece6;--fg:#2a1630;--mut:#7b6280;--card:#fff;--acc:#e0561a;--line:#e6d2cf}
+@media (prefers-color-scheme:dark){:root{--bg:#120b1c;--fg:#f6e7da;--mut:#a58bb0;--card:#22142f;--acc:#ff8a3d;--line:#3a2750}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:520px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+h1{margin:4px 0 0;font-size:32px;letter-spacing:-.02em}
+p{margin:0;color:var(--mut)}
+button{font:inherit;font-weight:700;border:0;border-radius:999px;padding:13px 22px;background:var(--acc);color:#1a0a00;cursor:pointer}
+button.alt{background:transparent;color:var(--fg);border:1.5px solid var(--line)}
+button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.app,.res{display:none;flex-direction:column;gap:14px}
+.app.on,.res.on{display:flex}
+canvas,.res img,.res video{width:100%;border-radius:26px;border:1px solid var(--line);background:#000;display:block}
+.chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
+.chips button{flex:none;padding:10px 16px;background:var(--card);color:var(--fg);border:1.5px solid var(--line);font-weight:600}
+.chips button[aria-pressed="true"]{background:var(--acc);color:#1a0a00;border-color:var(--acc)}
+.row{display:flex;gap:10px;justify-content:center}
+.shutter{width:76px;height:76px;padding:0;border-radius:50%;align-self:center;background:var(--acc);border:5px solid var(--card);box-shadow:0 0 0 3px var(--acc)}
+.shutter.rec{background:#e5253d;border-radius:20px}
+#st{min-height:1.2em;font-size:14px;color:var(--acc)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Selfie magique</h1>
+  <section id="intro">
+    <p>Ouvre la bouche pour cracher du feu, mets un masque, fais briller tes yeux. Le visage est suivi en direct.</p>
+    <div class="row" style="margin-top:14px"><button id="go">Démarrer</button></div>
+  </section>
+  <p id="st" role="status"></p>
+
+  <section class="app" id="app">
+    <canvas id="cv"></canvas>
+    <div class="chips" role="group" aria-label="Effets">
+      <button data-f="fire" aria-pressed="true">Feu (bouche)</button>
+      <button data-f="mask" aria-pressed="false">Masque héros</button>
+      <button data-f="band" aria-pressed="false">Bandeau ninja</button>
+      <button data-f="eyes" aria-pressed="false">Yeux magiques</button>
+      <button data-f="vintage" aria-pressed="false">Vieux film</button>
+    </div>
+    <div class="chips" role="group" aria-label="Mode">
+      <button data-m="photo" aria-pressed="true">Photo</button>
+      <button data-m="video" aria-pressed="false">Vidéo</button>
+    </div>
+    <button class="shutter" id="snap" aria-label="Déclencher"></button>
+  </section>
+
+  <section class="res" id="res">
+    <img id="ri" alt="Ton selfie">
+    <video id="rv" controls playsinline></video>
+    <div class="row"><button id="save">Enregistrer</button><button class="alt" id="share">Partager</button><button class="alt" id="again">Refaire</button></div>
+  </section>
+</main>
+
+<script type="module">
+import {FaceLandmarker,FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm";
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),st=$('st'),vid=document.createElement('video');
+vid.playsInline=true;vid.muted=true;
+let lm=null,stream=null,mode='photo',rec=null,chunks=[],blob=null,ti=0,face=null,open=0,lastT=-1;
+const fx=new Set(['fire']),fire=[],sparks=[];
+const noise=document.createElement('canvas');noise.width=noise.height=128;
+{const n=noise.getContext('2d'),d=n.createImageData(128,128);for(let i=0;i<d.data.length;i+=4){d.data[i]=d.data[i+1]=d.data[i+2]=Math.random()*255;d.data[i+3]=255}n.putImageData(d,0,0)}
+const npat=ctx.createPattern(noise,'repeat');
+
+$('go').onclick=async()=>{
+  $('go').disabled=true;st.textContent='Chargement du suivi du visage…';
+  try{
+    const fs=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    const o=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:d},runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true});
+    try{lm=await FaceLandmarker.createFromOptions(fs,o('GPU'))}catch(e){lm=await FaceLandmarker.createFromOptions(fs,o('CPU'))}
+    st.textContent='Ouverture de la caméra…';
+    try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:960},height:{ideal:1280}},audio:true})}
+    catch(e){stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false})}
+    vid.srcObject=stream;await vid.play();
+    $('intro').style.display='none';$('app').classList.add('on');st.textContent='Ouvre la bouche pour le feu.';loop();
+  }catch(e){st.textContent='Erreur : '+e.message;$('go').disabled=false}
+};
+
+document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{const k=b.dataset.f;fx.has(k)?fx.delete(k):fx.add(k);b.setAttribute('aria-pressed',fx.has(k))});
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{if(rec&&rec.state==='recording')return;mode=b.dataset.m;document.querySelectorAll('[data-m]').forEach(x=>x.setAttribute('aria-pressed',x===b))});
+
+function loop(){
+  requestAnimationFrame(loop);
+  if(vid.readyState<2)return;
+  const w=vid.videoWidth,h=vid.videoHeight;
+  if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+  if(vid.currentTime!==lastT){
+    lastT=vid.currentTime;
+    const r=lm.detectForVideo(vid,performance.now());
+    face=r.faceLandmarks[0]||null;
+    const b=r.faceBlendshapes[0],j=b&&b.categories.find(c=>c.categoryName==='jawOpen');
+    open=open*.6+(j?j.score:0)*.4;
+  }
+  draw(w,h);
+}
+
+function draw(w,h){
+  ctx.save();ctx.translate(w,0);ctx.scale(-1,1);
+  if(fx.has('vintage')&&'filter' in ctx)ctx.filter='sepia(.85) contrast(1.1) brightness(.95)';
+  ctx.drawImage(vid,0,0,w,h);ctx.filter='none';
+  if(face){
+    const P=i=>({x:face[i].x*w,y:face[i].y*h}),A=P(33),B=P(263);
+    const M={x:(A.x+B.x)/2,y:(A.y+B.y)/2},E=Math.hypot(B.x-A.x,B.y-A.y),r=Math.atan2(B.y-A.y,B.x-A.x);
+    if(fx.has('mask'))mask(M,E,r);
+    if(fx.has('band'))band(M,E,r,P(10),P(234),P(454));
+    if(fx.has('eyes')){eyes(P(468),P(473),E);spark(M,E)}
+    if(fx.has('fire')&&open>.3)emit(P(13),P(14),E,r);
+  }
+  step();
+  if(fx.has('vintage')){
+    ctx.save();ctx.globalAlpha=.15;ctx.translate(-Math.random()*128,-Math.random()*128);ctx.fillStyle=npat;ctx.fillRect(0,0,w+128,h+128);ctx.restore();
+    const g=ctx.createRadialGradient(w/2,h/2,w*.3,w/2,h/2,w*.85);g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,.55)');
+    ctx.fillStyle=g;ctx.fillRect(0,0,w,h);
+  }
+  ctx.restore();
+}
+
+function mask(M,E,r){
+  ctx.save();ctx.translate(M.x,M.y);ctx.rotate(r);ctx.scale(E,E);
+  const g=ctx.createLinearGradient(0,-.6,0,.5);g.addColorStop(0,'#ef2b45');g.addColorStop(1,'#8a0f2c');
+  ctx.beginPath();
+  ctx.moveTo(-.8,.05);ctx.bezierCurveTo(-.8,-.5,-.4,-.62,0,-.58);ctx.bezierCurveTo(.4,-.62,.8,-.5,.8,.05);
+  ctx.bezierCurveTo(.8,.4,.5,.5,.28,.38);ctx.quadraticCurveTo(0,.2,-.28,.38);ctx.bezierCurveTo(-.5,.5,-.8,.4,-.8,.05);ctx.closePath();
+  for(const s of[-1,1]){const rot=-s*.3;ctx.moveTo(s*.3+.25*Math.cos(rot),.25*Math.sin(rot));ctx.ellipse(s*.3,0,.25,.14,rot,0,7)}
+  ctx.fillStyle=g;ctx.fill('evenodd');ctx.lineWidth=.035;ctx.strokeStyle='#3a0612';ctx.stroke();
+  ctx.restore();
+}
+
+function band(M,E,r,T,L,R){
+  const c=Math.cos(r),s=Math.sin(r),t=((-(T.x-M.x)*s+(T.y-M.y)*c)/E);
+  const hw=Math.hypot(R.x-L.x,R.y-L.y)/E/2*1.04,cy=t+.2,hh=.16,k=performance.now()/200;
+  ctx.save();ctx.translate(M.x,M.y);ctx.rotate(r);ctx.scale(E,E);
+  ctx.strokeStyle=ctx.fillStyle='#1f3b73';ctx.lineCap='round';ctx.lineWidth=.08;
+  for(const q of[0,1]){ctx.beginPath();ctx.moveTo(hw,cy);ctx.quadraticCurveTo(hw+.3,cy+.1+q*.18+Math.sin(k+q)*.06,hw+.6+q*.1,cy+.3+q*.25+Math.sin(k+q+1)*.08);ctx.stroke()}
+  ctx.beginPath();ctx.moveTo(-hw,cy-hh);ctx.quadraticCurveTo(0,cy-hh+.08,hw,cy-hh);ctx.lineTo(hw,cy+hh);ctx.quadraticCurveTo(0,cy+hh+.08,-hw,cy+hh);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#cfd6df';ctx.fillRect(-.3,cy-.12,.6,.28);
+  ctx.fillStyle='#2a3550';ctx.beginPath();ctx.moveTo(0,cy-.08);ctx.lineTo(.1,cy+.1);ctx.lineTo(-.1,cy+.1);ctx.closePath();ctx.fill();
+  ctx.restore();
+}
+
+function eyes(a,b,E){
+  const t=performance.now()/300;ctx.globalCompositeOperation='lighter';
+  for(const p of[a,b]){
+    const R=E*(.28+.04*Math.sin(t)),g=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,R);
+    g.addColorStop(0,'rgba(255,255,255,.95)');g.addColorStop(.25,'rgba(80,200,255,.8)');g.addColorStop(1,'rgba(40,120,255,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,R,0,7);ctx.fill();
+  }
+  ctx.globalCompositeOperation='source-over';
+}
+
+function spark(M,E){
+  for(let i=0;i<(open>.3?6:2);i++){
+    const a=Math.random()*6.28,d=E*(.5+Math.random()*.9);
+    sparks.push({x:M.x+Math.cos(a)*d,y:M.y+Math.sin(a)*d,vx:(Math.random()-.5)*E*.01,vy:-E*.012,l:40,m:40,s:E*.04});
+  }
+}
+
+function emit(m1,m2,E,r){
+  const x=(m1.x+m2.x)/2,y=(m1.y+m2.y)/2,n=Math.round(5+open*18);
+  for(let i=0;i<n&&fire.length<450;i++){
+    const a=r+Math.PI/2+(Math.random()-.5)*1.1,v=E*(.03+Math.random()*.06);
+    fire.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,l:30,m:30,s:E*(.15+Math.random()*.2)});
+  }
+}
+
+function step(){
+  ctx.globalCompositeOperation='lighter';
+  for(let i=fire.length-1;i>=0;i--){
+    const p=fire[i];p.x+=p.vx;p.y+=p.vy;p.vy-=p.s*.02;p.vx*=.97;p.vy*=.97;
+    if(--p.l<=0){fire.splice(i,1);continue}
+    const t=p.l/p.m,R=p.s*(.3+t),g=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,R);
+    g.addColorStop(0,`rgba(255,${Math.round(60+180*t)},30,${t*.75})`);g.addColorStop(1,'rgba(255,60,0,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,R,0,7);ctx.fill();
+  }
+  for(let i=sparks.length-1;i>=0;i--){
+    const p=sparks[i];p.x+=p.vx;p.y+=p.vy;
+    if(--p.l<=0){sparks.splice(i,1);continue}
+    const t=p.l/p.m,g=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,p.s*2);
+    g.addColorStop(0,`rgba(255,255,255,${t})`);g.addColorStop(1,'rgba(90,190,255,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(p.x,p.y,p.s*2,0,7);ctx.fill();
+  }
+  ctx.globalCompositeOperation='source-over';
+}
+
+function show(b,isV){
+  blob=b;const u=URL.createObjectURL(b);
+  $('ri').style.display=isV?'none':'block';$('rv').style.display=isV?'block':'none';
+  (isV?$('rv'):$('ri')).src=u;
+  $('app').classList.remove('on');$('res').classList.add('on');st.textContent='';
+}
+
+$('snap').onclick=()=>{
+  if(mode==='photo'){cv.toBlob(b=>show(b,false),'image/jpeg',.92);return}
+  if(rec&&rec.state==='recording'){rec.stop();return}
+  if(!window.MediaRecorder){st.textContent='Vidéo non prise en charge ici.';return}
+  const cs=cv.captureStream(30);stream.getAudioTracks().forEach(t=>cs.addTrack(t));
+  const mt=['video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))||'';
+  rec=new MediaRecorder(cs,mt?{mimeType:mt}:undefined);chunks=[];
+  rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+  rec.onstop=()=>{clearInterval(ti);$('snap').classList.remove('rec');show(new Blob(chunks,{type:rec.mimeType||'video/webm'}),true)};
+  rec.start(1000);$('snap').classList.add('rec');const t0=Date.now();
+  ti=setInterval(()=>st.textContent='● '+Math.floor((Date.now()-t0)/1000)+' s',500);
+};
+
+$('again').onclick=()=>{$('rv').pause();$('res').classList.remove('on');$('app').classList.add('on')};
+$('save').onclick=()=>{
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download='selfie-magique.'+(blob.type.includes('video')?(blob.type.includes('mp4')?'mp4':'webm'):'jpg');a.click();
+};
+$('share').onclick=async()=>{
+  try{
+    const f=new File([blob],'selfie-magique.'+(blob.type.includes('video')?(blob.type.includes('mp4')?'mp4':'webm'):'jpg'),{type:blob.type});
+    if(navigator.canShare&&navigator.canShare({files:[f]}))await navigator.share({files:[f]});else $('save').click();
+  }catch(e){}
+};
+</script>
+</body>
+</html>
